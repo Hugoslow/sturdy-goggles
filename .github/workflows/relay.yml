@@ -1,0 +1,31 @@
+name: World Watch aircraft relay
+
+# Fetches the public list of military aircraft and passes it to World Watch.
+# It runs from GitHub because the aircraft sources often refuse Cloudflare.
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+jobs:
+  relay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Fetch aircraft and pass them to World Watch
+        env:
+          WW_KEY: ${{ secrets.WW_KEY }}
+          WW_URL: https://world-watch.dark-cloud-b267.workers.dev
+        run: |
+          for host in opendata.adsb.fi/api api.adsb.lol api.airplanes.live api.adsb.one; do
+            code=$(curl -sS -m 20 -A "WorldWatch-relay/1.0 (personal use)" -o mil.json -w "%{http_code}" "https://$host/v2/mil" || echo 000)
+            echo "$host answered $code"
+            if [ "$code" = "200" ]; then
+              curl -sS -m 20 -X POST -H "x-ww-key: $WW_KEY" -H "content-type: application/json" --data-binary @mil.json "$WW_URL/api/ingest/adsb?src=${host%%/*}"
+              echo
+              exit 0
+            fi
+          done
+          echo "No aircraft source answered this time"
+          exit 1
