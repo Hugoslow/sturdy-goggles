@@ -1,0 +1,50 @@
+name: Sky Messages aircraft relay
+
+# Backup for the Sky Messages app. Sky Messages starts this only when its
+# normal aircraft feeds are refusing Cloudflare. It runs for about 8 minutes,
+# fetching nearby aircraft and passing them to the app, then stops.
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: sky-relay
+  cancel-in-progress: false
+
+jobs:
+  relay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Fetch aircraft and pass them to Sky Messages
+        env:
+          SM_KEY: ${{ secrets.SM_KEY }}
+          SM_URL: https://sky-messages.dark-cloud-b267.workers.dev
+        run: |
+          end=$((SECONDS+480)); idle=0; sent=0
+          while [ $SECONDS -lt $end ]; do
+            areas=$(curl -sS -m 15 -H "x-sm-key: $SM_KEY" "$SM_URL/api/relay/wanted" || echo '[]')
+            n=$(echo "$areas" | jq 'length' 2>/dev/null || echo 0)
+            if [ "$n" = "0" ]; then
+              idle=$((idle+1)); echo "Nobody needs the relay right now ($idle)"
+              [ $idle -ge 3 ] && break
+            else
+              idle=0
+              for i in $(seq 0 $((n-1))); do
+                lat=$(echo "$areas" | jq -r ".[$i].lat"); lon=$(echo "$areas" | jq -r ".[$i].lon")
+                for host in opendata.adsb.fi/api api.adsb.lol; do
+                  code=$(curl -sS -m 15 -A "SkyMessages-relay/1.0 (personal use)" -o ac.json -w "%{http_code}" "https://$host/v2/lat/$lat/lon/$lon/dist/100" || echo 000)
+                  if [ "$code" = "200" ]; then
+                    out=$(curl -sS -m 15 -X POST -H "x-sm-key: $SM_KEY" -H "content-type: application/json" --data-binary @ac.json "$SM_URL/api/relay?lat=$lat&lon=$lon&src=${host%%/*}" || echo failed)
+                    sent=$((sent+1)); echo "Area $((i+1)): ${host%%/*} answered, app said $out"
+                    break
+                  else
+                    echo "Area $((i+1)): ${host%%/*} answered $code"
+                  fi
+                done
+                sleep 1
+              done
+            fi
+            sleep 20
+          done
+          echo "Finished. Sent $sent updates."
